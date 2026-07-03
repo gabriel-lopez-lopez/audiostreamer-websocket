@@ -1,86 +1,158 @@
-<header class="navbar">
-  <div class="navbar-inner">
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="ie=edge">
+  <title><%= title %></title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
+  <style>
+    body {
+      padding-top: 20px;
+      background-color: #f8f9fa;
+    }
+    .navbar {
+      margin-bottom: 20px;
+    }
+    .hero-unit {
+      background-color: #fff;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    .footer {
+      margin-top: 40px;
+      padding: 20px 0;
+      text-align: center;
+      border-top: 1px solid #e5e5e5;
+    }
+    #player {
+      background-color: #fff;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    #visualizer {
+      width: 100%;
+      height: 178px;
+      background-color: #f8f9fa;
+      border-radius: 4px;
+      margin-top: 10px;
+    }
+    .notification {
+      position: fixed;
+      font-size: 1.5em;
+      width: 200px;
+      min-height: 50px;
+      top: 10px;
+      right: 10px;
+      z-index: 1000;
+      display: none;
+    }
+    .muted {
+      color: #6c757d;
+      font-style: italic;
+    }
+    .table-container {
+      max-height: 500px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar navbar-expand-lg navbar-dark bg-dark">
     <div class="container">
-      <div class="brand">Audio Stream Experiment</div>
+      <div class="navbar-brand">Audio Stream Experiment</div>
     </div>
-  </div>
-</header>
-<section class="container" ng-controller="AudioStreamerCtrl">
-  <div class="hero-unit">
-    <p>Try <strong>Audio Streaming over WebSocket</strong>.  (Latest Chrome browser recommended)</p>
-    <p><small>...Enter your name and connect to start.</small></p>
-    <div ng-show="browser_alerts">
-      <ul>
-        <li class="text-error" ng-repeat="alert in browser_alerts">{{alert}}</li>
-      </ul>
+  </header>
+
+  <section class="container">
+    <div class="hero-unit">
+      <p>Try <strong>Audio Streaming over WebSocket</strong>. (Latest Chrome browser recommended)</p>
+      <p><small>...Enter your name and connect to start.</small></p>
+      <div id="notification" class="alert notification"></div>
     </div>
-  </div>
-  <div class="row">
-    <div class="span4">
-      <div id="attendee">
-        <table class="table table-condensed" style="max-height: 500px; overflow-y: scroll;">
-          <thead>
-            <tr>
-              <th>Attendees</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="form-inline">
-                <input type="text" id="name" ng-model="name" ng-disabled="websocket_started" placeholder="Enter your name and connect." style="width: 190px;" />
-                <input type="button" id="connect" class="btn btn-small" ng-class="{'btn-danger':websocket_started}" value="{{session_button}}" ng-click="toggle_session()" />
-              </td>
-            </tr>
-            <tr ng-repeat="attendee in attendees">
-              <td>{{attendee.name}}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-    <div class="span8">
-      <div id="player" ng-controller="AudioCtrl" class="well">
-        <div class="alert" ng-class="{'alert-success':notification_type=='success', 'alert-info':notification_type=='info', 'alert-error':notification_type=='error'}" ng-show="notification" style="position: fixed; font-size: 1.5em; width: 200px; min-height:50px; top:10px; right:10px;">{{notification}}</div>
-        <select ng-model="mode" ng-disabled="!websocket_started" >
-          <option value="file">Audio File</option>
-          <option value="mic">Microphone</option>
-        </select>
-        <input type="button" id="play_stop" value="{{play_stop_button}}" class="btn btn-primary" ng-show="websocket_started&&mode=='file'" ng-disabled="!source_connected" ng-click="play_stop()" />
-        <span ng-show="mode=='file'&&websocket_started">Drop audio file and hit "Play"</span>
-        <input type="button" id="connect_audio_input" value="{{connect_audio_input_button}}" class="btn btn-primary" ng-show="websocket_started&&mode=='mic'" ng-disabled="source_connected" ng-click="connect_audio_input()" />
-        <div id="visualizer" style="width: 100%; height:178px;"></div>
-      </div>
-      <div id="conversation">
-        <div>
-          <div id="message" class="form-inline">
-            <input type="text" id="text" value="" ng-model="message" placeholder="Type text and enter to send chat" ng-disabled="!websocket_started" />
+
+    <div class="row">
+      <div class="col-md-4">
+        <div id="attendee">
+          <div class="card">
+            <div class="card-header">
+              <h5 class="mb-0">Attendees</h5>
+            </div>
+            <div class="card-body">
+              <div class="table-container">
+                <table class="table table-condensed">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                    </tr>
+                  </thead>
+                  <tbody id="attendee-list">
+                  </tbody>
+                </table>
+              </div>
+              <div class="mt-3">
+                <div class="input-group">
+                  <input type="text" id="name" class="form-control" placeholder="Enter your name" disabled>
+                  <button id="connect" class="btn btn-primary" disabled>connect</button>
+                </div>
+              </div>
+            </div>
           </div>
-          <div style="height: 150px; overflow-y: scroll;">
-            <table class="table table-condensed">
-              <colgroup>
-                <col class="span2">
-                <col class="span6">
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr ng-repeat="message in messages">
-                  <td>{{message.name}}</td>
-                  <td ng-class="{muted:message.type=='start_music'}">{{message.message}}</td>
-                </tr>
-              </tbody>
-            </table>
+        </div>
+      </div>
+
+      <div class="col-md-8">
+        <div id="player" class="card mb-4">
+          <div class="card-body">
+            <div class="d-flex align-items-center gap-3 mb-3">
+              <select id="mode" class="form-select" style="width: auto;" disabled>
+                <option value="file">Audio File</option>
+                <option value="mic">Microphone</option>
+              </select>
+              <button id="play_stop" class="btn btn-primary" style="display: none;">Play</button>
+              <button id="connect_audio_input" class="btn btn-primary" style="display: none;">Connect microphone</button>
+              <span id="mode-hint" class="text-muted">Drop audio file and hit "Play"</span>
+            </div>
+            <div id="visualizer"></div>
+          </div>
+        </div>
+
+        <div id="conversation" class="card">
+          <div class="card-body">
+            <div class="mb-3">
+              <div class="input-group">
+                <input type="text" id="text" class="form-control" placeholder="Type text and enter to send chat" disabled>
+              </div>
+            </div>
+            <div style="height: 200px; overflow-y: auto;">
+              <table class="table table-condensed">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Message</th>
+                  </tr>
+                </thead>
+                <tbody id="message-list">
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
     </div>
-  </div>
-  <hr>
-  <footer class="footer">
-    <p>Powered by <a href="http://nodejs.org/" target="_blank">node.js</a>, <a href="https://github.com/einaros/ws" target="_blank">ws</a>, <a href="https://dvcs.w3.org/hg/audio/raw-file/tip/webaudio/specification.html" target="_blank">Web Audio API</a> and <a href="http://dev.w3.org/html5/websockets/" target="blank">WebSocket</a>. Developed by <a href="http://profiles.google.com/agektmr" target="_blank">Eiji Kitamura</a> (<a href="http://twitter.com/agektmr" target="_blank">@agektmr</a>). Source code can be found on <a href="https://github.com/agektmr/AudioStreamer" target="_blank">github</a>.</p>
-  </footer>
-</section>
+
+    <hr>
+    <footer class="footer">
+      <p>Powered by <a href="https://nodejs.org/" target="_blank">Node.js</a>, <a href="https://github.com/websockets/ws" target="_blank">ws</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API" target="_blank">Web Audio API</a> and <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API" target="_blank">WebSocket</a>. Originally developed by <a href="https://github.com/agektmr/AudioStreamer" target="_blank">Eiji Kitamura</a>.</p>
+    </footer>
+  </section>
+
+  <script src="public/js/SpectrumVisualizer.js"></script>
+  <script src="public/js/AudioStreamer.js"></script>
+  <script src="public/js/controllers.js"></script>
+</body>
+</html>

@@ -1,201 +1,244 @@
-/*
-Copyright 2012 Eiji Kitamura
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-     http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-Author: Eiji Kitamura (agektmr@gmail.com)
-*/
 'use strict';
 
-var WS_HOST = window.location.href.replace(/(http|https)(:\/\/.*?)\//, 'ws$2'),
-    as = null;
+const WS_HOST = window.location.href.replace(/(http|https)(:\/\/.*)\//, 'ws$2');
 
-var audioContext = window.AudioContext ? new window.AudioContext() :
-                   window.webkitAudioContext ? new window.webkitAudioContext() :
-                   window.mozAudioContext ? new window.mozAudioContext() :
-                   window.oAudioContext ? new window.oAudioContext() :
-                   window.msAudioContext ? new window.msAudioContext() :
-                   undefined;
-var getUserMedia = navigator.getUserMedia ? 'getUserMedia' :
-                   navigator.webkitGetUserMedia ? 'webkitGetUserMedia' :
-                   navigator.mozGetUserMedia ? 'mozGetUserMedia' :
-                   navigator.oGetUserMedia ? 'oGetUserMedia' :
-                   navigator.msGetUserMedia ? 'msGetUserMedia' :
-                   undefined;
+const audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
-var AudioStreamerCtrl = function($scope) {
-  var error_msg = [];
-  if (!WebSocket) {
-    error_msg.push("Your browser doesn't seem to support WebSocket.");
-  }
-  if (!audioContext) {
-    error_msg.push("Your browser doesn't seem to support Web Audio API.");
-  }
-  if (!getUserMedia) {
-    error_msg.push("Your browser doesn't seem to support WebRTC.");
+class AudioStreamerApp {
+  constructor() {
+    this.websocketStarted = false;
+    this.inputStarted = false;
+    this.audioLoaded = false;
+    this.sourceConnected = false;
+    this.streamer = null;
+    this.name = '';
+    this.attendees = [];
+    this.messages = [];
+    this.notification = '';
+    this.notificationType = 'info';
+    this.mode = 'file';
+    this.playing = false;
+    this.loading = false;
+
+    this.initElements();
+    this.bindEvents();
+    this.checkBrowserSupport();
   }
 
-  $scope.browser_alerts = error_msg;
-  $scope.websocket_started = false;
-  $scope.input_started = false;
-  $scope.audio_loaded = false;
-  $scope.source_connected = false;
+  initElements() {
+    this.nameInput = document.getElementById('name');
+    this.connectButton = document.getElementById('connect');
+    this.attendeeTable = document.getElementById('attendee-list');
+    this.modeSelect = document.getElementById('mode');
+    this.playStopButton = document.getElementById('play_stop');
+    this.connectMicButton = document.getElementById('connect_audio_input');
+    this.visualizer = document.getElementById('visualizer');
+    this.messageInput = document.getElementById('text');
+    this.messageTable = document.getElementById('message-list');
+    this.notificationDiv = document.getElementById('notification');
+    this.playerDiv = document.getElementById('player');
+  }
 
-  $scope.session_button = 'connect';
-  $scope.name = '';
-  $scope.attendees = [];
-  $scope.message = '';
-  $scope.messages = [];
-  $scope.notification = '';
-  $scope.notification_type = 'info';
-  $scope.toggle_session = function() {
-    if ($scope.websocket_started) {
-      $scope.streamer.disconnect();
-      $scope.streamer = null;
-      $scope.websocket_started = false;
-      $scope.session_button = 'connect';
-      $scope.notify('You are disconnected', 'success');
+  bindEvents() {
+    this.connectButton.addEventListener('click', () => this.toggleSession());
+    this.playStopButton.addEventListener('click', () => this.playStop());
+    this.connectMicButton.addEventListener('click', () => this.connectAudioInput());
+    this.messageInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        this.sendMessage();
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    });
+
+    this.playerDiv.addEventListener('dragenter', (e) => {
+      if (this.mode === 'file' && this.websocketStarted) {
+        this.playerDiv.style.backgroundColor = '#eee';
+      }
+    });
+
+    this.playerDiv.addEventListener('dragleave', (e) => {
+      if (this.mode === 'file' && this.websocketStarted) {
+        this.playerDiv.style.backgroundColor = '';
+      }
+    });
+
+    this.playerDiv.addEventListener('dragover', (e) => {
+      if (this.mode === 'file' && this.websocketStarted) {
+        this.playerDiv.style.backgroundColor = '#eee';
+      }
+      e.preventDefault();
+    });
+
+    this.playerDiv.addEventListener('drop', (e) => this.loadAudio(e));
+  }
+
+  checkBrowserSupport() {
+    const errors = [];
+    if (!window.WebSocket) {
+      errors.push("Your browser doesn't support WebSocket.");
+    }
+    if (!audioContext) {
+      errors.push("Your browser doesn't support Web Audio API.");
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      errors.push("Your browser doesn't support WebRTC.");
+    }
+
+    if (errors.length > 0) {
+      this.showNotification(errors.join('<br>'), 'error', true);
+      this.connectButton.disabled = true;
+    }
+  }
+
+  toggleSession() {
+    if (this.websocketStarted) {
+      this.streamer.disconnect();
+      this.streamer = null;
+      this.websocketStarted = false;
+      this.connectButton.textContent = 'connect';
+      this.connectButton.classList.remove('btn-danger');
+      this.showNotification('You are disconnected', 'success');
     } else {
-      $scope.input_started = false;
-      $scope.audio_loaded = false;
-      $scope.source_connected = false;
-      $scope.streamer = new AudioStreamer(WS_HOST, function() {
-        $scope.streamer.onMessage = $scope.onmessage;
-        $scope.streamer.nameSelf($scope.name || 'No Name');
-        $scope.websocket_started = true;
-        $scope.session_button = 'disconnect';
-        $scope.notify('Welcome, '+$scope.name+'!', 'success');
-        $scope.$apply();
+      this.inputStarted = false;
+      this.audioLoaded = false;
+      this.sourceConnected = false;
+      this.name = this.nameInput.value || 'No Name';
+
+      this.streamer = new AudioStreamer(WS_HOST, () => {
+        this.streamer.onMessage = (msg) => this.onMessage(msg);
+        this.streamer.nameSelf(this.name);
+        this.websocketStarted = true;
+        this.connectButton.textContent = 'disconnect';
+        this.connectButton.classList.add('btn-danger');
+        this.showNotification(`Welcome, ${this.name}!`, 'success');
+        this.updateUI();
       });
     }
-  };
-  $scope.onmessage = function(msg) {
+  }
+
+  onMessage(msg) {
     switch (msg.type) {
       case 'connected':
         return;
       case 'connection':
-        $scope.attendees = msg.message;
+        this.attendees = msg.message;
+        this.updateAttendeesList();
         break;
       case 'message':
-        $scope.messages.unshift(msg);
+        this.messages.unshift(msg);
+        this.updateMessagesList();
         break;
       case 'start_music':
         msg.message = 'Started playing audio';
-        $scope.messages.unshift(msg);
+        this.messages.unshift(msg);
+        this.updateMessagesList();
         break;
       default:
         return;
     }
-    $scope.$apply();
-  };
-  $scope.send_message = function() {
-    var message = $scope.message;
+  }
+
+  updateAttendeesList() {
+    this.attendeeTable.innerHTML = this.attendees
+      .map(a => `<tr><td>${this.escapeHtml(a.name)}</td></tr>`)
+      .join('');
+  }
+
+  updateMessagesList() {
+    this.messageTable.innerHTML = this.messages
+      .map(m => `
+        <tr>
+          <td>${this.escapeHtml(m.name)}</td>
+          <td class="${m.type === 'start_music' ? 'muted' : ''}">${this.escapeHtml(m.message)}</td>
+        </tr>
+      `)
+      .join('');
+  }
+
+  escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  updateUI() {
+    this.connectButton.disabled = false;
+    this.nameInput.disabled = this.websocketStarted;
+    this.modeSelect.disabled = !this.websocketStarted;
+    this.playStopButton.style.display = (this.websocketStarted && this.mode === 'file') ? 'inline-block' : 'none';
+    this.connectMicButton.style.display = (this.websocketStarted && this.mode === 'mic') ? 'inline-block' : 'none';
+  }
+
+  sendMessage() {
+    const message = this.messageInput.value;
     if (message.length > 0) {
-      $scope.streamer.sendText(message);
-      $scope.message = '';
-      $scope.$apply();
+      this.streamer.sendText(message);
+      this.messageInput.value = '';
     }
-  };
-  $scope.notify = function(message, type, sticky) {
-    sticky = sticky || false;
-    type = type || 'info';
-    $scope.notification = message;
-    $scope.notification_type = type;
-    if (!$scope.$$phase) $scope.$apply();
+  }
+
+  showNotification(message, type = 'info', sticky = false) {
+    this.notificationDiv.innerHTML = message;
+    this.notificationDiv.className = `alert alert-${type}`;
+    this.notificationDiv.style.display = 'block';
+
     if (!sticky) {
-      setTimeout(function() {
-        $scope.notification = '';
-        $scope.$apply();
+      setTimeout(() => {
+        this.notificationDiv.style.display = 'none';
       }, 3000);
-    };
-  };
-
-  document.querySelector('#text').onkeydown = function(e) {
-    if (e.keyCode == 13) {
-      $scope.send_message();
-      e.stopPropagation();
-      e.preventDefault();
     }
-  };
-};
+  }
 
-var AudioCtrl = function($scope) {
-  $scope.mode = 'file';
-  $scope.playing = false;
-  $scope.loading = false;
-  $scope.play_stop_button = 'Play';
-  $scope.connect_audio_input_button = 'Connect microphone';
-  $scope.input_connected = false;
-  $scope.load_audio = function(e) {
-    player.style.backgroundColor = '';
+  loadAudio(e) {
     e.preventDefault();
     e.stopPropagation();
-    if ($scope.mode == 'file' && $scope.websocket_started) {
-      var file = e.dataTransfer.files[0];
-      $scope.loading = true;
-      $scope.notify('loading audio. just a second...', 'info', true);
-      $scope.streamer.updatePlayer(file, function() {
-        $scope.notify('audio loaded. ready to play!', 'success');
-        $scope.source_connected = true;
-        $scope.audio_loaded = true;
-        $scope.input_started = true;
-        $scope.loading = false;
-        $scope.$apply();
-      }, $scope.play_stop);
-    }
-  };
-  $scope.connect_audio_input = function(e) {
-    navigator[getUserMedia]({audio:true}, function(stream) {
-      $scope.input_connected = true;
-      $scope.streamer.connectPlayer(stream, function() {
-        $scope.notify('audio input started.', 'success');
-        $scope.connect_audio_input_button = 'Microphone connected';
-        $scope.source_connected = true;
-        $scope.play_stop_button = 'Stop';
-        $scope.$apply();
-      }, $scope.play_stop);
-    }, function(e) {
-      $scope.connect_audio_input_button = 'Connect microphone';
-      $scope.source_connected = false;
-    });
-  };
-  $scope.play_stop = function() {
-    if ($scope.play_stop_button == 'Stop') {
-      $scope.streamer.stop();
-      $scope.play_stop_button = 'Play';
-      if (!$scope.$$phase) $scope.$apply();
-    } else {
-      $scope.streamer.play();
-      $scope.play_stop_button = 'Stop';
-    }
-  };
 
-  var player = document.querySelector('#player');
-  player.ondragenter = function(e) {
-    if ($scope.mode == 'file' && $scope.websocket_started) {
-      player.style.backgroundColor = '#eee';
+    if (this.mode === 'file' && this.websocketStarted) {
+      const file = e.dataTransfer.files[0];
+      this.loading = true;
+      this.showNotification('Loading audio. Just a second...', 'info', true);
+
+      this.streamer.updatePlayer(file, () => {
+        this.showNotification('Audio loaded. Ready to play!', 'success');
+        this.sourceConnected = true;
+        this.audioLoaded = true;
+        this.inputStarted = true;
+        this.loading = false;
+        this.updateUI();
+      }, () => this.playStop());
     }
-  };
-  player.ondragleave = function(e) {
-    if ($scope.mode == 'file' && $scope.websocket_started) {
-      player.style.backgroundColor = '';
+  }
+
+  async connectAudioInput() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.inputConnected = true;
+      this.streamer.connectPlayer(stream, () => {
+        this.showNotification('Audio input started.', 'success');
+        this.connectMicButton.textContent = 'Microphone connected';
+        this.sourceConnected = true;
+        this.playStopButton.textContent = 'Stop';
+        this.updateUI();
+      }, () => this.playStop());
+    } catch (error) {
+      this.connectMicButton.textContent = 'Connect microphone';
+      this.sourceConnected = false;
+      console.error('Error accessing microphone:', error);
     }
-  };
-  player.ondragover = function(e) {
-    if ($scope.mode == 'file' && $scope.websocket_started) {
-      player.style.backgroundColor = '#eee';
+  }
+
+  playStop() {
+    if (this.playStopButton.textContent === 'Stop') {
+      this.streamer.stop();
+      this.playStopButton.textContent = 'Play';
+    } else {
+      this.streamer.play();
+      this.playStopButton.textContent = 'Stop';
     }
-    e.preventDefault();
-  };
-  player.ondrop = $scope.load_audio;
-};
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  window.app = new AudioStreamerApp();
+});

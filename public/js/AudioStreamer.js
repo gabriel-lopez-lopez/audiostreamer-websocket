@@ -1,413 +1,451 @@
-/*
-Copyright 2012 Eiji Kitamura
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-     http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-Author: Eiji Kitamura (agektmr@gmail.com)
-*/
 'use strict';
 
-var AudioStreamer = (function() {
-  var BUFFER_LENGTH = 2048,
-      ws_host = window.location.href.replace(/(http|https)(:\/\/.*?)\//, 'ws$2');
+const BUFFER_LENGTH = 2048;
 
-  /*
-   * user_id: user id of original sender (null if initialization)
-   * name: name of sender
-   * type: message type ('connection'|'connected'|'message'|'heartbeat'|'start_music')
-   * message: message body (array of {user_id: *, name: *} if type is 'connection' and from server)
-   *
-   * { // connection (client to server)
-   *   user_id: null,
-   *   name: 'agektmr',
-   *   type: 'connection',
-   *   message: null
-   * }
-
-   * { // connection (server to client)
-   *   user_id: 0,
-   *   name: 'agektmr',
-   *   type: 'connection',
-   *   message: [
-   *     {user_id: 1, name: 'test'},
-   *     {user_id: 2, name: 'test2'}
-   *   ]
-   * }
-   *
-   * { // connected
-   *   user_id: 0,
-   *   name: 'agektmr',
-   *   type: 'connected',
-   *   message: null
-   * }
-   *
-   * { // message
-   *    user_id: 0,
-   *    name: 'agektmr',
-   *    type: 'message',
-   *    message: 'hello!'
-   * }
-   *
-   * { // start_music
-   *    user_id: 0,
-   *    name: 'agektmr',
-   *    type: 'start_music',
-   *    message: null
-   * }
-   */
-  var TextMessage = {
-    createMessage: function(type, message) {
-      if (type != 'connection' &&
-          type != 'message' &&
-          type != 'heartbeat')
-        throw 'message type is unknown';
-      var msg = {
-        user_id: AttendeeManager.getUserId(),
-        name: AttendeeManager.getName(),
-        type: type,
-        message: message || ''
-      };
-      return JSON.stringify(msg);
-    },
-    parseMessage: function(msg) {
-      try {
-        var parsed = JSON.parse(msg);
-        return parsed;
-      } catch(e) {
-        throw e;
-      }
+class TextMessage {
+  static createMessage(type, message, userId, name) {
+    if (!['connection', 'message', 'heartbeat'].includes(type)) {
+      throw new Error('Message type is unknown');
     }
-  };
+    return JSON.stringify({
+      user_id: userId,
+      name: name,
+      type: type,
+      message: message || '',
+    });
+  }
 
-  // TODO: kill this
-  var AttendeeManager = (function() {
-    var _user_id = null,
-        _name = '',
-        _attendees = [];
-    return {
-      setUserId: function(user_id) {
-        _user_id = user_id;
-      },
-      getUserId: function() {
-        return _user_id;
-      },
-      setName: function(name) {
-        _name = name;
-      },
-      getName: function() {
-        return _name;
-      },
-      setAttendees: function(attendees) {
-        var deletion = _attendees.filter(function(_attendee) {
-          return attendees.every(function(attendee) {
-            return (attendee.user_id != _attendee.user_id);
-          });
-        });
-        var addition = attendees.filter(function(attendee) {
-        });
-        _attendees = attendees;
-      },
-      getAttendees: function() {
-        return _attendees;
-      },
-      addAudioPlayer: function(user_id, destination) {
-      },
-      removeAudioPlayer: function(user_id) {
-      }
-    };
-  })();
+  static parseMessage(msg) {
+    try {
+      return JSON.parse(msg);
+    } catch (e) {
+      throw new Error('Failed to parse message: ' + e.message);
+    }
+  }
+}
 
-  var AudioSource = function() {
+class AttendeeManager {
+  constructor() {
+    this.userId = null;
+    this.name = '';
+    this.attendees = [];
+  }
+
+  setUserId(userId) {
+    this.userId = userId;
+  }
+
+  getUserId() {
+    return this.userId;
+  }
+
+  setName(name) {
+    this.name = name;
+  }
+
+  getName() {
+    return this.name;
+  }
+
+  setAttendees(attendees) {
+    this.attendees = attendees;
+  }
+
+  getAttendees() {
+    return this.attendees;
+  }
+}
+
+class AudioSource {
+  constructor(bufferLength = BUFFER_LENGTH) {
+    this.bufferLength = bufferLength;
     this.buffer = [[], []];
-    this.js = audioContext.createJavaScriptNode(BUFFER_LENGTH, 2, 2);
+    this.js = audioContext.createScriptNode(this.bufferLength, 2, 2);
     this.js.onaudioprocess = this.onaudioprocess.bind(this);
     this.socket = null;
     this.getBufferCallback = null;
-  };
-  AudioSource.prototype = {
-    onaudioprocess: function(event) {
-      if (typeof this.getBufferCallback === 'function')
-        this.getBufferCallback();
+  }
 
-      var buffers = [],
-          that = this;
-      for (var ch = 0; ch < this.buffer.length; ch++) {
-        buffers.push(this.buffer[ch].shift() || new Float32Array(BUFFER_LENGTH));
-      }
-      if (this.socket) { // only player have socket set
-        binarize.pack({
-          user_id:AttendeeManager.getUserId(),
-          ch_num:buffers.length,
-          buffer_length:BUFFER_LENGTH,
-          buffer_array:buffers
-        }, function(buffer) {
-          that.socket.send(buffer);
-        });
-      }
-      for (ch = 0; ch < buffers.length; ch++) {
-        event.outputBuffer.getChannelData(ch).set(buffers[ch]);
-      }
-    },
-    connect: function(destination) {
-      this.js.connect(destination);
-    },
-    disconnect: function() {
-      this.js.disconnect();
-    },
-    connectSocket: function(socket) {
-      this.socket = socket;
-    },
-    setBuffer: function(buffer) {
-      for (var ch = 0; ch < buffer.length; ch++) {
-        this.buffer[ch].push(buffer[ch]);
+  onaudioprocess(event) {
+    if (typeof this.getBufferCallback === 'function') {
+      this.getBufferCallback();
+    }
+
+    const buffers = [];
+    for (let ch = 0; ch < this.buffer.length; ch++) {
+      buffers.push(this.buffer[ch].shift() || new Float32Array(this.bufferLength));
+    }
+
+    if (this.socket) {
+      const packed = this.packAudioData({
+        user_id: this.attendeeManager?.getUserId(),
+        ch_num: buffers.length,
+        buffer_length: this.bufferLength,
+        buffer_array: buffers,
+      });
+      this.socket.send(packed);
+    }
+
+    for (let ch = 0; ch < buffers.length; ch++) {
+      event.outputBuffer.getChannelData(ch).set(buffers[ch]);
+    }
+  }
+
+  packAudioData(data) {
+    const { user_id, ch_num, buffer_length, buffer_array } = data;
+    const totalLength = 4 + 4 + 4 + (ch_num * buffer_length * 4);
+    const buffer = new ArrayBuffer(totalLength);
+    const view = new DataView(buffer);
+
+    let offset = 0;
+    view.setInt32(offset, user_id, true); offset += 4;
+    view.setInt32(offset, ch_num, true); offset += 4;
+    view.setInt32(offset, buffer_length, true); offset += 4;
+
+    for (let ch = 0; ch < ch_num; ch++) {
+      for (let i = 0; i < buffer_length; i++) {
+        view.setFloat32(offset, buffer_array[ch][i], true);
+        offset += 4;
       }
     }
-  };
 
-  var InputSource = function(stream) {
+    return buffer;
+  }
+
+  connect(destination) {
+    this.js.connect(destination);
+  }
+
+  disconnect() {
+    this.js.disconnect();
+  }
+
+  connectSocket(socket) {
+    this.socket = socket;
+  }
+
+  setAttendeeManager(manager) {
+    this.attendeeManager = manager;
+  }
+
+  setBuffer(buffer) {
+    for (let ch = 0; ch < buffer.length; ch++) {
+      this.buffer[ch].push(buffer[ch]);
+    }
+  }
+}
+
+class InputSource {
+  constructor(stream, bufferLength = BUFFER_LENGTH) {
     this.stream = stream;
+    this.bufferLength = bufferLength;
     this.media = audioContext.createMediaStreamSource(stream);
-    this.js = audioContext.createJavaScriptNode(BUFFER_LENGTH, 2, 2);
+    this.js = audioContext.createScriptNode(this.bufferLength, 2, 2);
     this.js.onaudioprocess = this.onaudioprocess.bind(this);
     this.media.connect(this.js);
     this.socket = null;
-  };
-  InputSource.prototype = {
-    onaudioprocess: function(event) {
-      var buffers = [],
-          that = this;
-      for (var i = 0; i < event.inputBuffer.numberOfChannels; i++) {
-        buffers[i] = event.inputBuffer.getChannelData(i);
-      }
-      if (this.socket) { // only player have socket set
-        binarize.pack({
-          user_id:AttendeeManager.getUserId(),
-          ch_num:buffers.length,
-          buffer_length:BUFFER_LENGTH,
-          buffer_array:buffers
-        }, function(buffer) {
-          that.socket.send(buffer);
-        });
-      }
-      for (i = 0; i < buffers.length; i++) {
-        event.outputBuffer.getChannelData(i).set(buffers[i]);
-      }
-    },
-    connect: function(destination) {
-      this.js.connect(destination);
-    },
-    disconnect: function() {
-      this.media.mediaStream.stop();
-      this.js.disconnect();
-    },
-    connectSocket: function(socket) {
-      this.socket = socket;
-    }
-  };
+    this.attendeeManager = null;
+  }
 
-  var AudioPlayer = function(source, destination, onplayend) {
+  onaudioprocess(event) {
+    const buffers = [];
+    for (let i = 0; i < event.inputBuffer.numberOfChannels; i++) {
+      buffers[i] = event.inputBuffer.getChannelData(i);
+    }
+
+    if (this.socket) {
+      const packed = this.packAudioData({
+        user_id: this.attendeeManager?.getUserId(),
+        ch_num: buffers.length,
+        buffer_length: this.bufferLength,
+        buffer_array: buffers,
+      });
+      this.socket.send(packed);
+    }
+  }
+
+  packAudioData(data) {
+    const { user_id, ch_num, buffer_length, buffer_array } = data;
+    const totalLength = 4 + 4 + 4 + (ch_num * buffer_length * 4);
+    const buffer = new ArrayBuffer(totalLength);
+    const view = new DataView(buffer);
+
+    let offset = 0;
+    view.setInt32(offset, user_id, true); offset += 4;
+    view.setInt32(offset, ch_num, true); offset += 4;
+    view.setInt32(offset, buffer_length, true); offset += 4;
+
+    for (let ch = 0; ch < ch_num; ch++) {
+      for (let i = 0; i < buffer_length; i++) {
+        view.setFloat32(offset, buffer_array[ch][i], true);
+        offset += 4;
+      }
+    }
+
+    return buffer;
+  }
+
+  connect(destination) {
+    this.js.connect(destination);
+  }
+
+  disconnect() {
+    if (this.stream.getTracks) {
+      this.stream.getTracks().forEach(track => track.stop());
+    }
+    this.js.disconnect();
+  }
+
+  connectSocket(socket) {
+    this.socket = socket;
+  }
+
+  setAttendeeManager(manager) {
+    this.attendeeManager = manager;
+  }
+}
+
+class AudioPlayer {
+  constructor(source, destination, onPlayEnd) {
     this.source = source;
-    if (typeof onplayend === 'function')
-      this.onplayend = onplayend;
+    this.onPlayEnd = onPlayEnd;
     this.destination = destination;
     this.isPlaying = false;
-    this.buffer = [[], []]; // temprary buffer for playback
-    this.sound = []; // storage for whole audio
-  };
-  AudioPlayer.prototype = {
-    listen: function() {
-      this.source.connect(this.destination);
-    },
-    play: function() {
-      for (var ch = 0; ch < this.sound.length; ch++) {
-        for (var i = 0; i < this.sound[ch].length; i++) {
-          this.buffer[ch].push(this.sound[ch][i]);
-        }
-      }
-      this.source.connect(this.destination);
-      this.isPlaying = true;
-    },
-    stop: function() {
-      this.source.disconnect();
-      this.isPlaying = false;
-    },
-    setBuffer: function(buffer) {
-      this.sound = buffer;
-      this.source.getBufferCallback = this.getBuffer.bind(this);
-    },
-    getBuffer: function() {
-      var buffer = [];
-      for (var ch = 0; ch < this.buffer.length; ch++) {
-        buffer[ch] = this.buffer[ch].shift();
-      }
-      this.source.setBuffer(buffer);
-      if (this.buffer[0].length === 0) {
-        this.onplayend();
+    this.buffer = [[], []];
+    this.sound = [];
+  }
+
+  listen() {
+    this.source.connect(this.destination);
+  }
+
+  play() {
+    for (let ch = 0; ch < this.sound.length; ch++) {
+      for (let i = 0; i < this.sound[ch].length; i++) {
+        this.buffer[ch].push(this.sound[ch][i]);
       }
     }
-  };
+    this.source.connect(this.destination);
+    this.isPlaying = true;
+  }
 
-  var AudioStreamer = function(host, callback) {
-    var that = this;
-    ws_host = host;
-    this.listenerBuffer = [[],[]];
+  stop() {
+    this.source.disconnect();
+    this.isPlaying = false;
+  }
+
+  setBuffer(buffer) {
+    this.sound = buffer;
+    this.source.getBufferCallback = this.getBuffer.bind(this);
+  }
+
+  getBuffer() {
+    const buffer = [];
+    for (let ch = 0; ch < this.buffer.length; ch++) {
+      buffer[ch] = this.buffer[ch].shift();
+    }
+    this.source.setBuffer(buffer);
+    if (this.buffer[0].length === 0) {
+      this.onPlayEnd();
+    }
+  }
+}
+
+class AudioStreamer {
+  constructor(host, callback) {
+    this.host = host;
+    this.attendeeManager = new AttendeeManager();
+    this.listenerBuffer = [[], []];
     this.buffer = [];
     this.source = null;
     this.audioReady = false;
     this.onctrlmsg = null;
     this.onMessage = null;
     this.heartbeat = null;
+    this.audioPlayer = null;
+    this.audioListener = null;
 
-    this.websocket = new WebSocket(ws_host+'/socket');
-    this.websocket.onopen = function() {
-      that.websocket.binaryType = 'arraybuffer';
-      if (typeof callback == 'function') {
+    this.websocket = new WebSocket(`${host}/socket`);
+    this.websocket.binaryType = 'arraybuffer';
+
+    this.websocket.onopen = () => {
+      if (typeof callback === 'function') {
         callback();
       }
-      that.heartbeat = setInterval(that.sendHeartBeat.bind(that), 30 * 1000);
+      this.heartbeat = setInterval(() => this.sendHeartBeat(), 30 * 1000);
     };
-    this.websocket.onmessage = function(req) {
-      var msg = '';
+
+    this.websocket.onmessage = (event) => {
       try {
-        if (typeof req.data == 'string') {
-          // string
-          msg = TextMessage.parseMessage(req.data);
-          if (msg.type == 'connected') {
-            AttendeeManager.setUserId(msg.user_id);
+        if (typeof event.data === 'string') {
+          const msg = TextMessage.parseMessage(event.data);
+          if (msg.type === 'connected') {
+            this.attendeeManager.setUserId(msg.user_id);
             return;
           }
-          if (msg.type == 'connection') {
-            AttendeeManager.setAttendees(msg.message);
+          if (msg.type === 'connection') {
+            this.attendeeManager.setAttendees(msg.message);
           }
-          that.onMessage(msg);
+          this.onMessage?.(msg);
         } else {
-          // binary
-          binarize.unpack(req.data, function(msg) {
-            if (msg.user_id == AttendeeManager.getUserId()) return; // skip if audio is originated from same user
-            var buffers = [];
-            for (var ch = 0; ch < msg.ch_num; ch++) {
-              buffers[ch] = msg.buffer_array[ch];
-            }
-            that.audioListener.source.setBuffer(buffers);
-          });
+          const msg = this.unpackAudioData(event.data);
+          if (msg.user_id === this.attendeeManager.getUserId()) return;
+
+          const buffers = [];
+          for (let ch = 0; ch < msg.ch_num; ch++) {
+            buffers[ch] = msg.buffer_array[ch];
+          }
+          this.audioListener.source.setBuffer(buffers);
         }
-      } catch(e) {
-        throw e;
+      } catch (e) {
+        console.error('Error processing message:', e);
       }
     };
-    this.websocket.onclose = function() {
-      clearInterval(that.heartbeat);
-    };
-    this.websocket.onerror = function() {
-      console.log('connection error.');
+
+    this.websocket.onclose = () => {
+      clearInterval(this.heartbeat);
     };
 
+    this.websocket.onerror = (error) => {
+      console.log('Connection error:', error);
+    };
+
+    // Audio setup
     this.audioMerger = audioContext.createChannelMerger();
-    // this is currently only one listener. TODO: Create listener per user
-    var listenerSource = new AudioSource();
+    const listenerSource = new AudioSource(BUFFER_LENGTH);
+    listenerSource.setAttendeeManager(this.attendeeManager);
     this.audioListener = new AudioPlayer(listenerSource, this.audioMerger);
     this.audioListener.listen();
-    // TODO: move visual element to outside
-    var elem = document.getElementById('visualizer');
-    this.visualizer = new SpectrumVisualizer(audioContext, {
-      elem: elem
-    });
+
+    const elem = document.getElementById('visualizer');
+    this.visualizer = new SpectrumVisualizer(audioContext, { elem });
     this.visualizer.connect(this.audioMerger, audioContext.destination);
-  };
-  AudioStreamer.prototype = {
-    nameSelf: function(name) {
-      AttendeeManager.setName(name);
-      var msg = TextMessage.createMessage('connection');
-      this.websocket.send(msg);
-    },
-    sendText: function(text) {
-      var msg = TextMessage.createMessage('message', text);
-      this.websocket.send(msg);
-    },
-    sendHeartBeat: function() {
-      var msg = TextMessage.createMessage('heartbeat');
-      this.websocket.send(msg);
-    },
-    connectPlayer: function(stream, callback, onplayend) {
-      if (this.audioPlayer) this.audioPlayer.stop();
-      this.visualizer.disconnect();
-      this.audioReady = true;
+  }
 
-      this.source = new InputSource(stream);
-      this.source.connectSocket(this.websocket);
-      this.audioPlayer = new AudioPlayer(this.source, this.audioMerger, onplayend);
-      this.visualizer.connect(this.audioMerger, audioContext.destination);
-      this.audioPlayer.play();
-      callback();
-    },
-    updatePlayer: function(file, callback, onplayend) {
-      if (file.type.indexOf('audio') !== 0)
-          throw 'this is not an audio file.';
-      var that = this;
-      if (this.audioPlayer) this.audioPlayer.stop();
-      this.visualizer.disconnect();
-      this.audioReady = false;
+  unpackAudioData(data) {
+    const view = new DataView(data);
+    let offset = 0;
 
-      this.source = new AudioSource();
-      this.source.connectSocket(this.websocket);
-      this.audioPlayer = new AudioPlayer(this.source, this.audioMerger, onplayend);
+    const user_id = view.getInt32(offset, true); offset += 4;
+    const ch_num = view.getInt32(offset, true); offset += 4;
+    const buffer_length = view.getInt32(offset, true); offset += 4;
 
-      var reader = new FileReader();
-      reader.onload = function(e) {
-        audioContext.decodeAudioData(e.target.result, function(buffer) {
-          var buffers = [];
-          for (var ch = 0; ch < buffer.numberOfChannels; ch++) {
-            buffers[ch] = [];
-            for (var i = 0; i < buffer.length; i++) {
-              var index = ~~(i/BUFFER_LENGTH);
-              var offset = i%BUFFER_LENGTH;
-              if (offset === 0) buffers[ch][index] = new Float32Array(BUFFER_LENGTH);
-              buffers[ch][index][offset] = buffer.getChannelData(ch)[i];
-            }
-          }
-          that.audioPlayer.setBuffer(buffers);
-          that.audioReady = true;
-          that.visualizer.connect(that.audioMerger, audioContext.destination);
-          callback();
-        }, function() {
-          throw 'failed to load audio.';
-        });
-      };
-      reader.readAsArrayBuffer(file);
-    },
-    play: function() {
-      this.websocket.send(JSON.stringify({
-        user_id:  AttendeeManager.getUserId(),
-        name: AttendeeManager.getName(),
-        type: 'start_music'
-      }));
-      this.audioPlayer.play();
-    },
-    stop: function() {
-      if (this.audioPlayer) this.audioPlayer.stop();
-    },
-    disconnect: function() {
-      if (this.websocket.close) {
-        this.stop();
-        this.audioListener.stop();
-        this.websocket.close();
-        clearInterval(this.heartbeat);
-        console.debug('socket disconnected.');
+    const buffer_array = [];
+    for (let ch = 0; ch < ch_num; ch++) {
+      const channelData = new Float32Array(buffer_length);
+      for (let i = 0; i < buffer_length; i++) {
+        channelData[i] = view.getFloat32(offset, true);
+        offset += 4;
       }
+      buffer_array.push(channelData);
     }
-  };
 
-  return function(host, callback) {
-    return new AudioStreamer(host, callback);
-  };
-})();
+    return { user_id, ch_num, buffer_length, buffer_array };
+  }
+
+  nameSelf(name) {
+    this.attendeeManager.setName(name);
+    const msg = TextMessage.createMessage(
+      'connection',
+      null,
+      this.attendeeManager.getUserId(),
+      name
+    );
+    this.websocket.send(msg);
+  }
+
+  sendText(text) {
+    const msg = TextMessage.createMessage(
+      'message',
+      text,
+      this.attendeeManager.getUserId(),
+      this.attendeeManager.getName()
+    );
+    this.websocket.send(msg);
+  }
+
+  sendHeartBeat() {
+    const msg = TextMessage.createMessage(
+      'heartbeat',
+      null,
+      this.attendeeManager.getUserId(),
+      this.attendeeManager.getName()
+    );
+    this.websocket.send(msg);
+  }
+
+  connectPlayer(stream, callback, onPlayEnd) {
+    if (this.audioPlayer) this.audioPlayer.stop();
+    this.visualizer.disconnect();
+    this.audioReady = true;
+
+    this.source = new InputSource(stream, BUFFER_LENGTH);
+    this.source.connectSocket(this.websocket);
+    this.source.setAttendeeManager(this.attendeeManager);
+    this.audioPlayer = new AudioPlayer(this.source, this.audioMerger, onPlayEnd);
+    this.visualizer.connect(this.audioMerger, audioContext.destination);
+    this.audioPlayer.play();
+    callback();
+  }
+
+  updatePlayer(file, callback, onPlayEnd) {
+    if (!file.type.startsWith('audio/')) {
+      throw new Error('This is not an audio file');
+    }
+
+    if (this.audioPlayer) this.audioPlayer.stop();
+    this.visualizer.disconnect();
+    this.audioReady = false;
+
+    this.source = new AudioSource(BUFFER_LENGTH);
+    this.source.connectSocket(this.websocket);
+    this.source.setAttendeeManager(this.attendeeManager);
+    this.audioPlayer = new AudioPlayer(this.source, this.audioMerger, onPlayEnd);
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      audioContext.decodeAudioData(e.target.result).then((buffer) => {
+        const buffers = [];
+        for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+          buffers[ch] = [];
+          for (let i = 0; i < buffer.length; i++) {
+            const index = ~~(i / BUFFER_LENGTH);
+            const offset = i % BUFFER_LENGTH;
+            if (offset === 0) buffers[ch][index] = new Float32Array(BUFFER_LENGTH);
+            buffers[ch][index][offset] = buffer.getChannelData(ch)[i];
+          }
+        }
+        this.audioPlayer.setBuffer(buffers);
+        this.audioReady = true;
+        this.visualizer.connect(this.audioMerger, audioContext.destination);
+        callback();
+      }).catch((error) => {
+        console.error('Failed to decode audio:', error);
+      });
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  play() {
+    this.websocket.send(JSON.stringify({
+      user_id: this.attendeeManager.getUserId(),
+      name: this.attendeeManager.getName(),
+      type: 'start_music',
+    }));
+    this.audioPlayer.play();
+  }
+
+  stop() {
+    if (this.audioPlayer) this.audioPlayer.stop();
+  }
+
+  disconnect() {
+    if (this.websocket.readyState === WebSocket.OPEN) {
+      this.stop();
+      this.audioListener?.stop();
+      this.websocket.close();
+      clearInterval(this.heartbeat);
+      console.debug('Socket disconnected.');
+    }
+  }
+}

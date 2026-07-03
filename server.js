@@ -1,153 +1,185 @@
-/*
-Copyright 2012 Eiji Kitamura
+'use strict';
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+const express = require('express');
+const http = require('http');
+const { WebSocketServer } = require('ws');
+const helmet = require('helmet');
+const cors = require('cors');
+const rateLimit = require('express-rate-limit');
+const path = require('path');
 
-     http://www.apache.org/licenses/LICENSE-2.0
+const app = express();
+const server = http.createServer(app);
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+// Security middleware
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", "data:"],
+      connectSrc: ["'self'", "ws:", "wss:"],
+    },
+  },
+}));
 
-Author: Eiji Kitamura (agektmr@gmail.com)
-*/
+// CORS
+app.use(cors());
 
-/**
- * Module dependencies.
- */
-
-var express = require('express'),
-    binarize = require('binarize.js'),
-    routes = require('./routes'),
-    WebSocketServer = require('ws').Server;
-
-var app = module.exports = express.createServer();
-
-app.configure(function(){
-  app.set('views', __dirname + '/views');
-  app.set('view engine', 'ejs');
-  app.use(express.bodyParser());
-  app.use(express.methodOverride());
-  app.use(app.router);
-  app.use(express.static(__dirname + '/public'));
+// Rate limiting
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
 });
+app.use(limiter);
 
-app.configure('development', function(){
-  app.use(express.errorHandler({ dumpExceptions: true, showStack: true }));
-});
+// View engine
+app.set('views', path.join(__dirname, 'views'));
+app.set('view engine', 'ejs');
 
-app.configure('production', function(){
-  app.use(express.errorHandler());
-});
+// Body parsing
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Static files
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Development error handling
+if (process.env.NODE_ENV === 'development') {
+  app.use((err, req, res, next) => {
+    console.error(err.stack);
+    res.status(500).json({ error: err.message });
+  });
+}
+
+// Production error handling
+if (process.env.NODE_ENV === 'production') {
+  app.use((err, req, res, next) => {
+    console.error(err.stack);
+    res.status(500).json({ error: 'Internal Server Error' });
+  });
+}
 
 // Routes
+app.get('/', (req, res) => {
+  res.render('index', { title: 'Audio Stream Experiment' });
+});
 
-app.get('/', routes.index);
-// app.get('/play', routes.play);
+// WebSocket server
+const sessions = [];
+let userIdCounter = 0;
 
-var sessions = [],
-    user_id = 0;
-var getUsersList = function() {
-  var users_list = [];
-  for (var i = 0; i < sessions.length; i++) {
-    var user = {
-      user_id: sessions[i].user_id,
-      name: sessions[i].name
-    };
-    users_list.push(user);
-  }
-  return users_list;
+const getUsersList = () => {
+  return sessions.map(({ user_id, name }) => ({ user_id, name }));
 };
 
-app.listen(3000, function() {
-  var socket = new WebSocketServer({server:app, path:'/socket'});
-  socket.on('connection', function(ws) {
-    var _name = '';
-    var _user_id = user_id++; // increment user_id on connection
-    console.log('a user opened a connection.');
-    ws.on('message', function(req, flags) {
-      if (flags.binary) {
-        var length = req.length;
-        var binary = new Uint8Array(length);
-        for (var i = 0; i < length; i++) {
-          binary[i] = req.readUInt8(i);
-        }
-        for (var j = 0; j < sessions.length; j++) {
-          if (sessions[j].socket == ws) continue;
-          sessions[j].socket.send(binary, {binary:true, mask:false});
-        }
-      } else {
-        var msg = JSON.parse(req);
-        var res = {
-          type: msg.type
-        };
-        switch (msg.type) {
-          case 'message':
-            console.log('received a message: "'+msg.message+'"');
-            res.name = _name;
-            res.user_id = _user_id;
-            res.message = msg.message;
-            break;
-          case 'connection':
-            _name = msg.name;
-            var user = {
-              name: _name || 'No Name',
-              user_id: _user_id,
-              socket: ws
-            };
-            ws.send(JSON.stringify({
-              user_id: user.user_id,
-              name: user.name,
-              type: 'connected'
-            }));
-            sessions.push(user);
-            res.name = user.name;
-            res.user_id = user.user_id;
-            res.message = getUsersList();
-            break;
-          case 'start_music':
-            res.name = msg.name;
-            res.user_id = msg.user_id;
-            res.message = msg.message || '';
-            break;
-          case 'heartbeat':
-            console.log('received heartbeat.');
-            return;
-          default:
-            console.log('received invalid message.');
-            return;
-        }
-        for (var k = 0; k < sessions.length; k++) {
-          sessions[k].socket.send(JSON.stringify(res));
-        }
+const wss = new WebSocketServer({ server, path: '/socket' });
+
+wss.on('connection', (ws) => {
+  let userName = '';
+  let currentUserId = userIdCounter++;
+
+  console.log('A user opened a connection.');
+
+  ws.on('message', (data, isBinary) => {
+    if (isBinary) {
+      // Broadcast binary audio data to all other clients
+      for (const session of sessions) {
+        if (session.socket === ws) continue;
+        session.socket.send(data, { binary: true });
       }
-    });
-    ws.on('close', function() {
-      console.log(_name+' closed the connection.');
-      for (var i = 0; i < sessions.length; i++) {
-        if (sessions[i].socket == ws) {
-          sessions.splice(i, 1);
-          if (sessions.length === 0) user_id = 0; // reset user_id
-        }
+    } else {
+      let msg;
+      try {
+        msg = JSON.parse(data.toString());
+      } catch (e) {
+        console.log('Invalid JSON received:', e.message);
+        return;
       }
-      for (var l = 0; l < sessions.length; l++) {
-        var msg = {
-          user_id: _user_id,
-          name: _name,
-          type: 'connection',
-          message: getUsersList()
-        };
-        sessions[l].socket.send(JSON.stringify(msg));
+
+      const res = { type: msg.type };
+
+      switch (msg.type) {
+        case 'message':
+          console.log(`Received a message: "${msg.message}"`);
+          res.name = userName;
+          res.user_id = currentUserId;
+          res.message = msg.message;
+          break;
+
+        case 'connection':
+          userName = msg.name;
+          const user = {
+            name: userName || 'No Name',
+            user_id: currentUserId,
+            socket: ws,
+          };
+          ws.send(JSON.stringify({
+            user_id: user.user_id,
+            name: user.name,
+            type: 'connected',
+          }));
+          sessions.push(user);
+          res.name = user.name;
+          res.user_id = user.user_id;
+          res.message = getUsersList();
+          break;
+
+        case 'start_music':
+          res.name = msg.name;
+          res.user_id = msg.user_id;
+          res.message = msg.message || '';
+          break;
+
+        case 'heartbeat':
+          console.log('Received heartbeat.');
+          return;
+
+        default:
+          console.log('Received invalid message type:', msg.type);
+          return;
       }
+
+      // Broadcast to all clients
+      const message = JSON.stringify(res);
+      for (const session of sessions) {
+        session.socket.send(message);
+      }
+    }
+  });
+
+  ws.on('close', () => {
+    console.log(`${userName} closed the connection.`);
+    const index = sessions.findIndex(s => s.socket === ws);
+    if (index !== -1) {
+      sessions.splice(index, 1);
+      if (sessions.length === 0) userIdCounter = 0;
+    }
+
+    // Notify remaining clients
+    const notification = JSON.stringify({
+      user_id: currentUserId,
+      name: userName,
+      type: 'connection',
+      message: getUsersList(),
     });
-    ws.on('error', function(event) {
-      console.log('error on connection:', event);
-    });
+    for (const session of sessions) {
+      session.socket.send(notification);
+    }
+  });
+
+  ws.on('error', (error) => {
+    console.log('Error on connection:', error.message);
   });
 });
 
-console.log("Express server listening on port %d in %s mode", app.address().port, app.settings.env);
+// Start server
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+  console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+});
+
+module.exports = server;
