@@ -1,72 +1,29 @@
 'use strict';
 
-const express = require('express');
 const http = require('http');
 const { WebSocketServer } = require('ws');
-const helmet = require('helmet');
-const cors = require('cors');
-const rateLimit = require('express-rate-limit');
 const path = require('path');
+const { createApp } = require('./app');
 
-const app = express();
+const app = createApp();
 const server = http.createServer(app);
 
-// Security middleware
-app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", "data:"],
-      connectSrc: ["'self'", "ws:", "wss:"],
-    },
-  },
-}));
+// Livereload (dev only)
+if (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test') {
+  const livereload = require('livereload');
+  const connectLivereload = require('connect-livereload');
 
-// CORS
-app.use(cors());
+  const liveReloadServer = livereload.createServer();
+  liveReloadServer.watch(path.join(__dirname, 'public'), path.join(__dirname, 'views'));
 
-// Rate limiting
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-app.use(limiter);
+  app.use(connectLivereload({
+    port: 35729,
+  }));
 
-// View engine
-app.set('views', path.join(__dirname, 'views'));
-app.set('view engine', 'ejs');
-
-// Body parsing
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-
-// Static files
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Development error handling
-if (process.env.NODE_ENV === 'development') {
-  app.use((err, req, res, next) => {
-    console.error(err.stack);
-    res.status(500).json({ error: err.message });
+  liveReloadServer.server.once('listening', () => {
+    console.log('Livereload listening on port 35729');
   });
 }
-
-// Production error handling
-if (process.env.NODE_ENV === 'production') {
-  app.use((err, req, res, next) => {
-    console.error(err.stack);
-    res.status(500).json({ error: 'Internal Server Error' });
-  });
-}
-
-// Routes
-app.get('/', (req, res) => {
-  res.render('index', { title: 'Audio Stream Experiment' });
-});
 
 // WebSocket server
 const sessions = [];
@@ -86,7 +43,6 @@ wss.on('connection', (ws) => {
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
-      // Broadcast binary audio data to all other clients
       for (const session of sessions) {
         if (session.socket === ws) continue;
         session.socket.send(data, { binary: true });
@@ -143,7 +99,6 @@ wss.on('connection', (ws) => {
           return;
       }
 
-      // Broadcast to all clients
       const message = JSON.stringify(res);
       for (const session of sessions) {
         session.socket.send(message);
@@ -159,7 +114,6 @@ wss.on('connection', (ws) => {
       if (sessions.length === 0) userIdCounter = 0;
     }
 
-    // Notify remaining clients
     const notification = JSON.stringify({
       user_id: currentUserId,
       name: userName,
@@ -178,8 +132,11 @@ wss.on('connection', (ws) => {
 
 // Start server
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
-});
 
-module.exports = server;
+if (process.env.NODE_ENV !== 'test') {
+  server.listen(PORT, () => {
+    console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+  });
+}
+
+module.exports = { server, app, sessions, wss };
