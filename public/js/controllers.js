@@ -88,6 +88,9 @@ class AudioStreamerApp {
     if (errors.length > 0) {
       this.showNotification(errors.join('<br>'), 'error', true);
       this.connectButton.disabled = true;
+    } else {
+      this.nameInput.disabled = false;
+      this.connectButton.disabled = false;
     }
   }
 

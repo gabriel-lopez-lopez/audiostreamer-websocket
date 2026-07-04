@@ -4,7 +4,9 @@ class SpectrumVisualizer {
   static visualizers = [];
   static WIDTH = 500;
   static HEIGHT = 256;
-  static requestAnimationFrame = window.requestAnimationFrame;
+  static requestAnimationFrame(callback) {
+    return window.requestAnimationFrame(callback);
+  }
 
   static analyse() {
     for (const visualizer of SpectrumVisualizer.visualizers) {

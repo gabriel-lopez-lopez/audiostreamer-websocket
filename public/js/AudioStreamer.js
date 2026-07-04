@@ -60,7 +60,7 @@ class AudioSource {
   constructor(bufferLength = BUFFER_LENGTH) {
     this.bufferLength = bufferLength;
     this.buffer = [[], []];
-    this.js = audioContext.createScriptNode(this.bufferLength, 2, 2);
+    this.js = audioContext.createScriptProcessor(this.bufferLength, 2, 2);
     this.js.onaudioprocess = this.onaudioprocess.bind(this);
     this.socket = null;
     this.getBufferCallback = null;
@@ -140,7 +140,7 @@ class InputSource {
     this.stream = stream;
     this.bufferLength = bufferLength;
     this.media = audioContext.createMediaStreamSource(stream);
-    this.js = audioContext.createScriptNode(this.bufferLength, 2, 2);
+    this.js = audioContext.createScriptProcessor(this.bufferLength, 2, 2);
     this.js.onaudioprocess = this.onaudioprocess.bind(this);
     this.media.connect(this.js);
     this.socket = null;
